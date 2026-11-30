@@ -151,8 +151,8 @@ default builds. There is no `cp313t` wheel because NumPy ships none from 2.5
 onwards, so that build would have to compile NumPy from source.
 
 The extension declares that it does not need the GIL, so importing it leaves
-free threading enabled. Distinct problems can be built and evaluated
-concurrently from different threads: the engine keeps no mutable global state,
+free threading enabled. Problems that share no variable or parameter can be
+built and evaluated concurrently from different threads: the engine keeps no mutable global state,
 every problem and expression owns its own buffers, and all inputs and outputs
 are copied at the boundary. This assumes a default build, since
 `SP_TRACK_MEMORY` adds global allocation counters that are not thread-safe.
