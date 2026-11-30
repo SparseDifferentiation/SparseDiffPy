@@ -1,12 +1,7 @@
 import numpy as np
 import pytest
 
-import sparsediffpy as sp
-
-
-@pytest.fixture
-def scope():
-    return sp.Scope()
+from sparsediffpy import _compile
 
 
 @pytest.fixture
@@ -14,12 +9,23 @@ def rng():
     return np.random.default_rng(0)
 
 
-def check_derivatives(fn, scope, x0, w, h=1e-6, rtol=1e-5, atol=1e-6):
+def count_calls(monkeypatch, name):
+    """Count calls to the engine function `name` as seen from _compile."""
+    calls, real = [], getattr(_compile._C, name)
+
+    def counted(*args):
+        calls.append(1)
+        return real(*args)
+    monkeypatch.setattr(_compile._C, name, counted)
+    return calls
+
+
+def check_derivatives(fn, x0, w, h=1e-6, rtol=1e-5, atol=1e-6):
     """Check fn.jacobian() and fn.hessian(w) against central differences."""
     x0 = np.asarray(x0, dtype=np.float64)
 
     def at(x, f):
-        scope.set_values(x)
+        fn.set_values(x)
         return f()
 
     def jac(x):
@@ -37,6 +43,6 @@ def check_derivatives(fn, scope, x0, w, h=1e-6, rtol=1e-5, atol=1e-6):
         df = at(x0 + e, fn.forward) - at(x0 - e, fn.forward)
         J_fd[:, j] = df.ravel(order="F") / (2 * h)
         H_fd[:, j] = (jac(x0 + e) - jac(x0 - e)).T @ w / (2 * h)
-    scope.set_values(x0)
+    fn.set_values(x0)
     np.testing.assert_allclose(J, J_fd, rtol=rtol, atol=atol, err_msg="Jacobian")
     np.testing.assert_allclose(H, H_fd, rtol=rtol, atol=atol, err_msg="Hessian")

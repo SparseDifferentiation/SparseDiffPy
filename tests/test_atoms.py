@@ -107,15 +107,14 @@ CASES = [
 @pytest.mark.parametrize("name, shapes, f, positive", CASES,
                          ids=[c[0] for c in CASES])
 def test_atom(name, shapes, f, positive, rng):
-    scope = sp.Scope()
-    leaves = [scope.Parameter(*s.shape, value=s) if isinstance(s, np.ndarray)
-              else scope.Variable(*s) for s in shapes]
+    leaves = [sp.Parameter(*s.shape, value=s) if isinstance(s, np.ndarray)
+              else sp.Variable(*s) for s in shapes]
     expr = f(sp, *leaves)
     fn = sp.compile(expr)
     low, high = (0.2, 0.9) if positive else (-1.0, 1.0)
-    x0 = rng.uniform(low, high, scope.total_var_size)
-    scope.set_values(x0)
+    x0 = rng.uniform(low, high, fn.n_vars)
+    fn.set_values(x0)
     expected = f(NP, *[leaf.value for leaf in leaves])
     np.testing.assert_allclose(fn.forward(), np.broadcast_to(expected, expr.shape),
                                rtol=1e-10, atol=1e-12)
-    check_derivatives(fn, scope, x0, rng.standard_normal(expr.size))
+    check_derivatives(fn, x0, rng.standard_normal(expr.size))

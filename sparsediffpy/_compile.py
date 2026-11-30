@@ -16,23 +16,31 @@ from sparsediffpy._expression import (
 )
 
 
-def _find_scope(exprs):
-    """Return the single Scope shared by all Variables/Parameters in exprs."""
-    scopes, has_var, seen, stack = set(), False, set(), list(exprs)
+def _collect_leaves(exprs):
+    """The Variables and the Parameters in exprs, each in creation order."""
+    leaves, seen, stack = [], set(), list(exprs)
     while stack:
         e = stack.pop()
         if id(e) in seen:
             continue
         seen.add(id(e))
         if isinstance(e, (Variable, Parameter)):
-            scopes.add(e._scope)
-            has_var |= isinstance(e, Variable)
+            leaves.append(e)
         stack.extend(e.args)
-    if not has_var:
+    leaves.sort(key=lambda leaf: leaf._id)
+    variables = [e for e in leaves if isinstance(e, Variable)]
+    if not variables:
         raise ValueError("Expression must contain at least one Variable")
-    if len(scopes) > 1:
-        raise ValueError("All variables must belong to the same Scope")
-    return scopes.pop()
+    return variables, [e for e in leaves if isinstance(e, Parameter)]
+
+
+def _stack(leaves):
+    """Offsets of leaves stacked in order, as {id(leaf): offset}, and the total."""
+    offsets, total = {}, 0
+    for leaf in leaves:
+        offsets[id(leaf)] = total
+        total += leaf.size
+    return offsets, total
 
 
 class _Builder:
@@ -44,8 +52,9 @@ class _Builder:
     post-order traversal.
     """
 
-    def __init__(self, scope):
-        self.n_vars = scope.total_var_size
+    def __init__(self, n_vars, offsets):
+        self.n_vars = n_vars
+        self.offsets = offsets  # {id(leaf): offset}, set by the problem
         self.cache = {}
         self.params = []  # (Parameter, capsule), each once
 
@@ -69,10 +78,10 @@ class _Builder:
         """Build e's capsule; all of e's children must already be cached."""
         d1, d2 = e.shape
         if isinstance(e, Variable):
-            cap = _C.make_variable(d1, d2, e._offset, self.n_vars)
+            cap = _C.make_variable(d1, d2, self.offsets[id(e)], self.n_vars)
         elif isinstance(e, Parameter):
             values = e._flat if e._flat is not None else np.zeros(e.size)
-            cap = _C.make_parameter(d1, d2, e._offset, self.n_vars, values)
+            cap = _C.make_parameter(d1, d2, self.offsets[id(e)], self.n_vars, values)
             self.params.append((e, cap))
         elif isinstance(e, Constant):
             # Only a constant used as an ordinary operand (e.g. sum(A) or A * x)
@@ -102,20 +111,33 @@ def _read_only(arr):
     return arr
 
 
+def _flat_value(leaf, kind):
+    """The column-major value of a Variable or Parameter, or raise if unset."""
+    if leaf._flat is None:
+        raise ValueError(f"{kind} with shape {leaf.shape} has no value; "
+                         f"set its value before evaluating")
+    return leaf._flat
+
+
 class Problem:
     """A scalar objective plus a list of constraint expressions.
 
-    Everything is evaluated at the scope's current values: set ``x.value`` (or
-    ``scope.set_values(u)`` with the flat vector) to move the point, then call
-    any method in any order::
+    Everything is evaluated at the variables' current values: set ``x.value``
+    (or ``prob.set_values(u)`` with the flat vector) to move the point, then
+    call any method in any order::
 
-        scope.set_values(u)
+        prob.set_values(u)
         prob.objective(); prob.gradient()
         prob.constraints(); prob.jacobian()
         prob.hessian(obj_factor, lagrange)
 
-    Each engine call runs at most once per point (scope values and
-    parameters), and the results are read-only arrays.
+    The flat vector stacks the variables the problem uses in the order they
+    were created, whatever the order they appear in the expressions.
+    ``prob.variables`` lists them in that order, which is also the order of
+    the columns of the Jacobian and of the Hessian.
+
+    Each engine call runs at most once per point (variable and parameter
+    values), and the results are read-only arrays.
 
     ``jacobian()`` and ``hessian()`` each return the same csr_matrix on every
     call: its sparsity pattern is fixed and its values are refreshed in place,
@@ -128,24 +150,30 @@ class Problem:
         constraints = [cast_to_const(c) for c in constraints]
         if objective.shape != (1, 1):
             raise ValueError(f"Objective must be scalar, got {objective.shape}")
-        self._scope = _find_scope([objective, *constraints])
+        self._variables, self._params = _collect_leaves([objective, *constraints])
+        var_offsets, self.n_vars = _stack(self._variables)
+        param_offsets, self._n_params = _stack(self._params)
+        self._offsets = [var_offsets[id(v)] for v in self._variables]
+        self._param_offsets = [param_offsets[id(p)] for p in self._params]
+        offsets = {**var_offsets, **param_offsets}
         # Separate engine nodes for the objective and the constraints, so that
         # neither evaluation can overwrite values the other one reads.
-        obj_build, con_build = _Builder(self._scope), _Builder(self._scope)
+        obj_build = _Builder(self.n_vars, offsets)
+        con_build = _Builder(self.n_vars, offsets)
         obj_cap = obj_build(objective)
         con_caps = [con_build(c) for c in constraints]
         self._capsule = _C.make_problem(obj_cap, con_caps, verbose)
-        params = obj_build.params + con_build.params
-        self._params = [p for p, _ in params]
-        if params:
-            _C.problem_register_params(self._capsule, [c for _, c in params])
+        param_caps = [c for _, c in obj_build.params + con_build.params]
+        if param_caps:
+            _C.problem_register_params(self._capsule, param_caps)
         _C.problem_init_derivatives(self._capsule)
-        self._param_version = None
-        self.n_vars = self._scope.total_var_size
         self.total_constraint_size = sum(c.size for c in constraints)
-        # The engine holds one point; _key identifies it (scope values and
-        # parameters). Results computed there are cached until it moves.
-        self._key = None
+        # The engine holds one point: the stacked values in _u, and the
+        # parameters. The versions say which values of the variables and
+        # parameters it was taken from; results are cached until one changes.
+        self._u = np.zeros(self.n_vars)
+        self._var_versions = [None] * len(self._variables)
+        self._param_versions = [None] * len(self._params)
         self._obj = self._con = self._grad = None
         # The Jacobian and the Hessian are built once, on the engine's own
         # storage; evaluating refreshes their values in place.
@@ -153,37 +181,60 @@ class Problem:
         self._hess = _csr_view(_C.problem_hessian_csr(self._capsule))
         self._jac_current = False
 
-    def _sync_params(self):
-        """Push Parameter values to the engine if any changed since last time."""
-        if not self._params or self._param_version == self._scope._param_version:
-            return
-        theta = np.zeros(self._scope._n_params)
-        for p in self._params:
-            if p._flat is None:
-                raise ValueError(f"Parameter with shape {p.shape} has no value; "
-                                 "set parameter.value before evaluating")
-            theta[p._offset:p._offset + p.size] = p._flat
-        _C.problem_update_params(self._capsule, theta)
-        self._param_version = self._scope._param_version
+    @property
+    def variables(self):
+        """The problem's variables as a list, in stacking (creation) order."""
+        return list(self._variables)
+
+    def set_values(self, array):
+        """Set all variables at once from a flat array, stacked as ``variables``.
+
+        Each variable gets its slice, so ``x.value`` reads it back. A variable
+        whose slice equals its current value is left alone, so setting the
+        same point again keeps the cached results.
+        """
+        values = _flatten_vector(array, self.n_vars, "values")
+        for v, offset in zip(self._variables, self._offsets):
+            v._set_flat(values[offset:offset + v.size])
+
+    def get_values(self):
+        """The variables' values as a new flat array, stacked as ``variables``."""
+        u = np.empty(self.n_vars)
+        for v, offset in zip(self._variables, self._offsets):
+            u[offset:offset + v.size] = _flat_value(v, "Variable")
+        return u
 
     def _refresh(self):
-        """Forget cached results if the scope's values or parameters changed."""
-        key = (self._scope._values_version, self._scope._param_version)
-        if key != self._key:
-            self._sync_params()
-            self._key = key
-            self._obj = self._con = self._grad = None
-            self._jac_current = False
+        """Take the variables' and parameters' values if any changed.
 
-    def _u(self):
-        """The flat variable vector this problem is evaluated at."""
-        return self._scope._values[:self.n_vars]
+        Costs a comparison per variable and parameter when nothing changed.
+        Otherwise the cached results are dropped and the changed values are
+        copied to the engine's point.
+        """
+        var_versions = [v._version for v in self._variables]
+        param_versions = [p._version for p in self._params]
+        if (var_versions == self._var_versions
+                and param_versions == self._param_versions):
+            return
+        self._obj = self._con = self._grad = None
+        self._jac_current = False
+        if param_versions != self._param_versions:
+            theta = np.empty(self._n_params)
+            for p, offset in zip(self._params, self._param_offsets):
+                theta[offset:offset + p.size] = _flat_value(p, "Parameter")
+            _C.problem_update_params(self._capsule, theta)
+            self._param_versions = param_versions
+        for i, v in enumerate(self._variables):
+            if var_versions[i] != self._var_versions[i]:
+                offset = self._offsets[i]
+                self._u[offset:offset + v.size] = _flat_value(v, "Variable")
+                self._var_versions[i] = var_versions[i]
 
     def objective(self):
         """Objective value (float)."""
         self._refresh()
         if self._obj is None:
-            self._obj = _C.problem_objective_forward(self._capsule, self._u())
+            self._obj = _C.problem_objective_forward(self._capsule, self._u)
         return self._obj
 
     def constraints(self):
@@ -191,7 +242,7 @@ class Problem:
         self._refresh()
         if self._con is None:
             self._con = _read_only(
-                _C.problem_constraint_forward(self._capsule, self._u()))
+                _C.problem_constraint_forward(self._capsule, self._u))
         return self._con
 
     def gradient(self):
@@ -229,11 +280,30 @@ class Problem:
 
 
 class CompiledExpression:
-    """A compiled expression f, evaluated at the scope's current values."""
+    """A compiled expression f, evaluated at its variables' current values.
+
+    ``variables`` lists the variables f uses in the order they were created.
+    They are stacked in that order: it is the order of the columns of the
+    Jacobian and the Hessian and of the flat vector of ``set_values``.
+    """
 
     def __init__(self, expr):
         self.shape = expr.shape
         self._problem = Problem(Constant(0.0), [expr])
+        self.n_vars = self._problem.n_vars
+
+    @property
+    def variables(self):
+        """The variables f uses as a list, in stacking (creation) order."""
+        return self._problem.variables
+
+    def set_values(self, array):
+        """Set all variables at once from a flat array, stacked as ``variables``."""
+        self._problem.set_values(array)
+
+    def get_values(self):
+        """The variables' values as a new flat array, stacked as ``variables``."""
+        return self._problem.get_values()
 
     def forward(self):
         """f(x) as a read-only array of shape f.shape."""

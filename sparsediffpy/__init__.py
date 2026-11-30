@@ -16,7 +16,7 @@ limitations under the License.
 
 from sparsediffpy import _sparsediffengine  # noqa: F401
 from sparsediffpy._expression import (  # noqa: F401
-    DimensionError, Expression, Parameter, Scope, Variable, broadcast, index_flat,
+    DimensionError, Expression, Parameter, Variable, broadcast, index_flat,
 )
 from sparsediffpy._atoms import (  # noqa: F401
     asinh, atan, atan2, atanh, cos, diag_vec, entr, exp, hstack, log, logistic,
