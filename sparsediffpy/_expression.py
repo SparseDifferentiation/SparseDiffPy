@@ -1,11 +1,13 @@
-"""Expression graph: Scope, leaves (Variable/Parameter/Constant), and operators.
+"""Expression graph: leaves (Variable/Parameter/Constant) and operators.
 
 Every non-leaf is a generic ``Node(make, args, shape)``: ``make`` receives the
 C capsules of ``args`` and returns the node's own capsule. Shapes are always
 2-D ``(d1, d2)`` and values are flattened column-major, like the C engine.
 """
 
+import itertools
 import numbers
+import threading
 
 import numpy as np
 import scipy.sparse as sps
@@ -157,49 +159,73 @@ class Constant(Expression):
         return self.value.toarray() if sps.issparse(self.value) else self.value
 
 
-class Variable(Expression):
-    """A block of the scope's flat variable vector. Create via Scope.Variable."""
-
-    def __init__(self, scope, offset, shape):
-        self._scope, self._offset, self.shape = scope, offset, shape
-
-    @property
-    def value(self):
-        """The variable's current entries, shaped like the variable."""
-        flat = self._scope._values[self._offset:self._offset + self.size]
-        return _read_only_copy(flat.reshape(self.shape, order="F"))
-
-    @value.setter
-    def value(self, val):
-        self._scope._values[self._offset:self._offset + self.size] = \
-            _flatten_shaped(val, self.shape)
-        self._scope._values_version += 1
+_leaf_ids = itertools.count()
+_leaf_id_lock = threading.Lock()
 
 
-class Parameter(Expression):
-    """Data that can change without recompiling. Create via Scope.Parameter."""
+def _next_leaf_id():
+    """A new id, larger than every earlier one, also across threads."""
+    with _leaf_id_lock:
+        return next(_leaf_ids)
 
-    def __init__(self, scope, offset, shape, value=None):
-        self._scope, self._offset, self.shape = scope, offset, shape
+
+class _Leaf(Expression):
+    """What Variable and Parameter share: a shape, a creation id and a value."""
+
+    def __init__(self, d1, d2):
+        self.shape = _check_shape(d1, d2)
+        self._id = _next_leaf_id()  # creation order: decides the stacking
         self._flat = None
-        self._symmetric = False  # set by quad_form; the engine assumes Q = Q'
-        if value is not None:
-            self.value = value
+        self._version = 0  # bumped when the value changes; problems compare it
 
     @property
     def value(self):
-        """The parameter's current value, or None if it was never set."""
+        """The current value, shaped like the leaf, or None if it was never set."""
         if self._flat is None:
             return None
         return _read_only_copy(self._flat.reshape(self.shape, order="F"))
 
     @value.setter
     def value(self, val):
-        flat = _flatten_shaped(val, self.shape).copy()  # don't alias the caller's array
+        self._set_flat(_flatten_shaped(val, self.shape))
+
+    def _set_flat(self, flat):
+        """Set the value from a column-major flat array, copying it.
+
+        Setting the value it already has changes nothing, so problems keep
+        what they computed with it.
+        """
+        if self._flat is None:
+            self._flat = flat.copy()
+        elif np.array_equal(flat, self._flat):
+            return
+        else:
+            self._flat[:] = flat
+        self._version += 1
+
+
+class Variable(_Leaf):
+    """A (d1, d2) block of unknowns.
+
+    A variable holds its own value. A compiled expression or problem stacks
+    the variables it uses in the order they were created, whatever the order
+    they appear in the expression; see its ``variables`` attribute.
+    """
+
+
+class Parameter(_Leaf):
+    """(d1, d2) data that can change without recompiling."""
+
+    def __init__(self, d1, d2, value=None):
+        super().__init__(d1, d2)
+        self._symmetric = False  # set by quad_form; the engine assumes Q = Q'
+        if value is not None:
+            self.value = value
+
+    def _set_flat(self, flat):
         if self._symmetric:
             _check_symmetric(flat, self.shape)
-        self._flat = flat
-        self._scope._param_version += 1
+        super()._set_flat(flat)
 
 
 def _check_symmetric(flat, shape):
@@ -240,46 +266,6 @@ def _flatten_vector(val, n, name):
         raise DimensionError(f"{name} must be a 1-D array of {n} elements, "
                              f"got shape {arr.shape}")
     return arr
-
-
-class Scope:
-    """Owns the flat variable vector and the parameter vector."""
-
-    def __init__(self):
-        self._values = np.zeros(0)
-        self._values_version = 0  # bumped on every write; problems skip stale work
-        self._n_params = 0
-        self._param_version = 0
-
-    def Variable(self, d1, d2):
-        """Create a (d1, d2) variable, appending its entries to the flat vector."""
-        shape = _check_shape(d1, d2)
-        var = Variable(self, self._values.size, shape)
-        self._values = np.concatenate([self._values, np.zeros(var.size)])
-        return var
-
-    def Parameter(self, d1, d2, value=None):
-        """Create a (d1, d2) parameter, optionally with an initial value."""
-        shape = _check_shape(d1, d2)
-        param = Parameter(self, self._n_params, shape, value)
-        self._n_params += param.size
-        return param
-
-    @property
-    def total_var_size(self):
-        """Length of the flat variable vector."""
-        return self._values.size
-
-    def set_values(self, array):
-        """Set all variables at once from a flat array (declaration order)."""
-        values = _flatten_vector(array, self._values.size, "values")
-        if not np.array_equal(values, self._values):  # same point: keep caches
-            self._values[:] = values
-            self._values_version += 1
-
-    def get_values(self):
-        """A copy of the flat variable vector (declaration order)."""
-        return self._values.copy()
 
 
 def cast_to_const(value):
