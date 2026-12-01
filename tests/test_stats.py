@@ -83,10 +83,10 @@ def test_no_timed_function_calls_another(monkeypatch):
 
 
 def test_build_time_only_counts_the_problems_own_expressions():
-    x = sp.Variable(2000, 1)
+    x = sp.Variable(400, 1)  # few enough entries not to raise a PerformanceWarning
     small = sp.sum(x[0] ** 2)
     big = small
-    for i in range(1, 2000):
+    for i in range(1, 400):
         big = big + x[i] ** 2
     assert sp.Problem(small).stats.build.python < sp.Problem(big).stats.build.python
 

@@ -23,5 +23,7 @@ from sparsediffpy._atoms import (  # noqa: F401
     normal_cdf, power, prod, quad_form, quad_over_lin, rel_entr, reshape, sin,
     sinh, sum, tan, tanh, trace, vstack, xexp,
 )
-from sparsediffpy._compile import CompiledExpression, Problem, compile  # noqa: F401
+from sparsediffpy._compile import (  # noqa: F401
+    CompiledExpression, PerformanceWarning, Problem, compile,
+)
 from sparsediffpy._stats import ProblemStats, Timing  # noqa: F401
