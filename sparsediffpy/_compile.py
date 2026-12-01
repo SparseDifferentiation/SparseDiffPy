@@ -6,19 +6,38 @@ Jacobian is J_f and its Lagrangian Hessian (objective weight 0) is the Hessian
 of w' f.
 """
 
+import os
+import sys
+import warnings
+
 import numpy as np
 import scipy.sparse as sps
 
 from sparsediffpy import _sparsediffengine as _C
 from sparsediffpy._expression import (
     Constant, Parameter, Variable, _check_size, _flatten_shaped, _flatten_vector,
-    cast_to_const,
+    _Index, cast_to_const,
 )
 
 
+class PerformanceWarning(UserWarning):
+    """The problem is written in a way that is likely slow to compile/evaluate."""
+
+
+# Warn when more than this many single entries are indexed out of arrays.
+_ENTRYWISE_WARN_THRESHOLD = 500
+_PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__)) + os.sep
+
+
 def _collect_leaves(exprs):
-    """The Variables and the Parameters in exprs, each in creation order."""
+    """Return (variables, parameters, n_entry_picks) for the expressions in exprs.
+
+    The Variables and the Parameters are each in creation order.
+    n_entry_picks counts the nodes that index one entry out of an array
+    (``x[i]`` or ``X[i, j]``), the signature of a model written entry by entry.
+    """
     leaves, seen, stack = [], set(), list(exprs)
+    n_entry_picks = 0
     while stack:
         e = stack.pop()
         if id(e) in seen:
@@ -26,12 +45,36 @@ def _collect_leaves(exprs):
         seen.add(id(e))
         if isinstance(e, (Variable, Parameter)):
             leaves.append(e)
+        elif (isinstance(e, _Index) and e.shape == (1, 1)
+              and e.args[0].shape != (1, 1)):
+            n_entry_picks += 1
         stack.extend(e.args)
     leaves.sort(key=lambda leaf: leaf._id)
     variables = [e for e in leaves if isinstance(e, Variable)]
     if not variables:
         raise ValueError("Expression must contain at least one Variable")
-    return variables, [e for e in leaves if isinstance(e, Parameter)]
+    return variables, [e for e in leaves if isinstance(e, Parameter)], n_entry_picks
+
+
+def _warn_if_entrywise(n_entry_picks):
+    """Warn, at the user's call site, if the problem looks written entry by entry."""
+    if n_entry_picks <= _ENTRYWISE_WARN_THRESHOLD:
+        return
+    # Attribute the warning to the first frame outside this package, whether
+    # the user called Problem, compile or CompiledExpression.
+    stacklevel, frame = 1, sys._getframe()
+    while frame is not None and os.path.abspath(
+            frame.f_code.co_filename).startswith(_PACKAGE_DIR):
+        stacklevel, frame = stacklevel + 1, frame.f_back
+    warnings.warn(
+        f"This problem indexes {n_entry_picks} individual entries out of arrays "
+        "(x[i] or X[i, j]), which suggests it was written entry by entry in a "
+        "Python loop. Each entry becomes separate nodes in the expression "
+        "graph, which slows down compilation and derivative evaluation. Prefer "
+        "array operations, e.g. sp.sum(x ** 2) instead of adding x[i] ** 2 in "
+        "a loop. To silence this warning: warnings.filterwarnings(\"ignore\", "
+        "category=sp.PerformanceWarning).",
+        PerformanceWarning, stacklevel=stacklevel)
 
 
 def _stack(leaves):
@@ -150,7 +193,9 @@ class Problem:
         constraints = [cast_to_const(c) for c in constraints]
         if objective.shape != (1, 1):
             raise ValueError(f"Objective must be scalar, got {objective.shape}")
-        self._variables, self._params = _collect_leaves([objective, *constraints])
+        self._variables, self._params, n_entry_picks = _collect_leaves(
+            [objective, *constraints])
+        _warn_if_entrywise(n_entry_picks)  # before the (possibly slow) build
         var_offsets, self.n_vars = _stack(self._variables)
         param_offsets, self._n_params = _stack(self._params)
         self._offsets = [var_offsets[id(v)] for v in self._variables]
