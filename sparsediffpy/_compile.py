@@ -156,10 +156,10 @@ class Problem:
     overwrites the values, so ``.copy()`` a result you want to keep.
 
     ``prob.stats`` says where the time went, split into the Python interface
-    and the C engine; ``verbose=True`` prints the setup part of it.
+    and the C engine.
     """
 
-    def __init__(self, objective, constraints=(), verbose=False):
+    def __init__(self, objective, constraints=()):
         start = perf_counter()
         objective = cast_to_const(objective)
         constraints = [cast_to_const(c) for c in constraints]
@@ -202,8 +202,6 @@ class Problem:
         self._wall = dict.fromkeys(_PHASES, 0.0)
         self._calls = dict.fromkeys(_PHASES, 0)
         self._wall["setup"] = perf_counter() - start
-        if verbose:
-            print("\n".join(self.stats._table(("build", "setup"))))
 
     def _charge(self, phase, start):
         """Charge the time since start to phase, as one call."""

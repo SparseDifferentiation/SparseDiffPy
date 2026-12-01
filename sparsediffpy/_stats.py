@@ -58,11 +58,9 @@ class ProblemStats:
         """Total seconds inside the engine."""
         return sum(t.engine for _, t in self._rows())
 
-    def _table(self, names=None):
-        """The table's lines, for all phases or only those in names.
-
-        The times are in the largest of s, ms and us that keeps digits.
-        """
+    def __str__(self):
+        """A table of the phases that ran, in the largest of s, ms and us that
+        keeps digits."""
         total = self.python + self.engine
         unit, scale = ("s", 1) if total >= 0.1 else (
             ("ms", 1e3) if total >= 1e-4 else ("us", 1e6))
@@ -73,22 +71,15 @@ class ProblemStats:
                  f"{f'engine ({unit})':>13}"]
         for name, t in self._rows():
             once = name in ("build", "setup")  # not a method: no call count
-            if names is not None and name not in names:
-                continue
             if not once and t.calls == 0:
                 continue  # never evaluated
             calls = "" if once else str(t.calls)
             engine = "" if name == "build" else f"{scale * t.engine:.3f}"
             lines.append(f"  {labels.get(name, name):<18}{calls:>7}"
                          f"{scale * t.python:>13.3f}{engine:>13}".rstrip())
-        if names is None:
-            lines.append(f"  {'total':<18}{'':>7}{scale * self.python:>13.3f}"
-                         f"{scale * self.engine:>13.3f}")
-            if total > 0:
-                share = round(100 * self.python / total)
-                lines.append(f"  {'':<18}{'':>7}{f'{share}%':>13}"
-                             f"{f'{100 - share}%':>13}")
-        return lines
-
-    def __str__(self):
-        return "\n".join(self._table())
+        lines.append(f"  {'total':<18}{'':>7}{scale * self.python:>13.3f}"
+                     f"{scale * self.engine:>13.3f}")
+        if total > 0:
+            share = round(100 * self.python / total)
+            lines.append(f"  {'':<18}{'':>7}{f'{share}%':>13}{f'{100 - share}%':>13}")
+        return "\n".join(lines)

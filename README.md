@@ -164,8 +164,7 @@ are available as fields, always in seconds: `prob.stats.hessian.python`,
 `.engine` and `.calls` for each row (`build`, `setup`, `objective`, `gradient`,
 `constraints`, `jacobian`, `hessian`), and `prob.stats.python` and
 `prob.stats.engine` for the totals. `prob.stats` is a snapshot; read it again for
-newer numbers. `sp.Problem(..., verbose=True)` prints the first two rows once the
-problem is set up.
+newer numbers.
 
 ## Supported operations
 

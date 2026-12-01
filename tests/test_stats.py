@@ -140,14 +140,9 @@ def test_compiled_expression_stats():
     assert names == ["build", "setup", "forward", "jacobian", "hessian", "total"]
 
 
-def test_verbose_prints_setup_from_python(capfd):
+def test_nothing_is_printed_unasked(capfd):
     x = sp.Variable(3, 1)
-    prob = sp.Problem(sp.sum(sp.exp(x)), verbose=True)
-    printed = capfd.readouterr().out.splitlines()
-    assert [line.split()[0] for line in printed[1:]] == ["build", "setup"]
+    prob = sp.Problem(sp.sum(sp.exp(x)))
     del prob
-    gc.collect()
-    assert capfd.readouterr().out == ""  # the engine's own banner stays off
-
-    sp.Problem(sp.sum(sp.exp(x)))
+    gc.collect()  # the engine's own banner at free stays off
     assert capfd.readouterr().out == ""
