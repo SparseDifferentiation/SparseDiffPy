@@ -59,11 +59,12 @@ class ProblemStats:
         return sum(t.engine for _, t in self._rows())
 
     def __str__(self):
-        """A table of the phases that ran, in the largest of s, ms and us that
-        keeps digits."""
+        """A table of the phases that ran, in s, ms or us: the largest unit
+        that keeps digits in the smaller of the two totals."""
         total = self.python + self.engine
-        unit, scale = ("s", 1) if total >= 0.1 else (
-            ("ms", 1e3) if total >= 1e-4 else ("us", 1e6))
+        small = min([t for t in (self.python, self.engine) if t > 0], default=0.0)
+        unit, scale = ("s", 1) if small >= 0.1 else (
+            ("ms", 1e3) if small >= 1e-4 else ("us", 1e6))
         labels = {"build": "build expressions"}
         if self._compiled:
             labels["constraints"] = "forward"

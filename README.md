@@ -159,7 +159,8 @@ the methods, summed over the calls that did real work: a result served from the
 cache is not a call. A method is not charged for what it needs from another one,
 so the `hessian` row does not include the Jacobian it relies on.
 
-The table is in seconds, or in ms or us when the total is small. The same numbers
+The table is in seconds, or in ms or us when the smaller of the two totals is
+small. The same numbers
 are available as fields, always in seconds: `prob.stats.hessian.python`,
 `.engine` and `.calls` for each row (`build`, `setup`, `objective`, `gradient`,
 `constraints`, `jacobian`, `hessian`), and `prob.stats.python` and
