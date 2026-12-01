@@ -1,6 +1,7 @@
 """Variables and values, shape rules, validation errors, parameters, and Problem."""
 
 import sys
+import warnings
 
 import numpy as np
 import pytest
@@ -579,6 +580,57 @@ def test_hessian_without_prior_jacobian():
                                    atol=1e-12)
 
 
+def _entrywise_sum(x, n):
+    """sum_i x[i]^2 written the slow way, one entry at a time."""
+    e = x[0] ** 2
+    for i in range(1, n):
+        e = e + x[i] ** 2
+    return e
+
+
+def test_entrywise_warning():
+    x = sp.Variable(2000, 1)
+    e = _entrywise_sum(x, 2000)
+    with pytest.warns(sp.PerformanceWarning, match="2000 individual entries") as rec:
+        sp.Problem(e, [e, 2 * e])  # shared nodes are counted once
+    assert len(rec) == 1
+
+
+def test_entrywise_warning_not_raised():
+    x, y = sp.Variable(2000, 1), sp.Variable(1, 1)
+    g = y
+    for _ in range(1500):  # scalar recurrence: many scalar nodes, no indexing
+        g = sp.sin(g) + 0.5 * y
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        sp.compile(sp.sum(x ** 2))
+        sp.compile(_entrywise_sum(x, 300))
+        sp.compile(g)
+        sp.Problem(sp.sum(x ** 2), [x[0:1500] ** 2, g])
+
+
+def test_entrywise_warning_points_at_caller():
+    x = sp.Variable(1500, 1)
+    e = _entrywise_sum(x, 1500)
+    for build in (lambda: sp.Problem(e), lambda: sp.compile(e),
+                  lambda: sp.CompiledExpression(e)):
+        with pytest.warns(sp.PerformanceWarning) as rec:
+            build()
+        assert len(rec) == 1
+        assert rec[0].filename == __file__
+        assert rec[0].lineno == build.__code__.co_firstlineno
+
+
+def test_entrywise_warning_can_be_silenced():
+    x = sp.Variable(1500, 1)
+    e = _entrywise_sum(x, 1500)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        warnings.filterwarnings("ignore", category=sp.PerformanceWarning)
+        sp.compile(e)
+
+
+@pytest.mark.filterwarnings("ignore::sparsediffpy.PerformanceWarning")
 def test_compile_deep_sum():
     """A loop-built sum is a chain of adds deeper than the recursion limit."""
     x, p = sp.Variable(3, 1), sp.Parameter(1, 1, value=2.0)

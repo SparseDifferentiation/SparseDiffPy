@@ -129,6 +129,25 @@ res = minimize(lambda u: at(u, "objective"), np.zeros(4),
 print(res.x)  # approx. [0. 0.289 0.549 0.784], on the boundary ||x|| = 1
 ```
 
+## Write array operations, not loops
+
+Every operation is a node in the expression graph, so a model written one
+entry at a time gets a few nodes per entry and is slower to compile and to
+differentiate than the same model written with array operations:
+
+```python
+e = x[0] ** 2
+for i in range(1, n):
+    e = e + x[i] ** 2      # slow: a few nodes per entry
+
+e = sp.sum(x ** 2)         # fast: three nodes for any n
+```
+
+`sp.compile` and `sp.Problem` raise a `sp.PerformanceWarning` when more than
+1,000 single entries (`x[i]` or `X[i, j]`) are indexed out of arrays. If the
+model really has to be written that way, silence it with
+`warnings.filterwarnings("ignore", category=sp.PerformanceWarning)`.
+
 ## Supported operations
 
 - **Operators:** `+ - * @ **`, `/` by a constant, `.T`, and indexing with ints, slices and integer lists: `x[1:3]` on a
