@@ -144,7 +144,7 @@ e = sp.sum(x ** 2)         # fast: three nodes for any n
 ```
 
 `sp.compile` and `sp.Problem` raise a `sp.PerformanceWarning` when more than
-1,000 single entries (`x[i]` or `X[i, j]`) are indexed out of arrays. If the
+500 single entries (`x[i]` or `X[i, j]`) are indexed out of arrays. If the
 model really has to be written that way, silence it with
 `warnings.filterwarnings("ignore", category=sp.PerformanceWarning)`.
 

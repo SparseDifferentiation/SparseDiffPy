@@ -25,7 +25,7 @@ class PerformanceWarning(UserWarning):
 
 
 # Warn when more than this many single entries are indexed out of arrays.
-_ENTRYWISE_WARN_THRESHOLD = 1000
+_ENTRYWISE_WARN_THRESHOLD = 500
 _PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__)) + os.sep
 
 
