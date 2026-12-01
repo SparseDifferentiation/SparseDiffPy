@@ -6,6 +6,8 @@ Jacobian is J_f and its Lagrangian Hessian (objective weight 0) is the Hessian
 of w' f.
 """
 
+from time import perf_counter
+
 import numpy as np
 import scipy.sparse as sps
 
@@ -14,16 +16,21 @@ from sparsediffpy._expression import (
     Constant, Parameter, Variable, _check_size, _flatten_shaped, _flatten_vector,
     cast_to_const,
 )
+from sparsediffpy._stats import ProblemStats, Timing
 
 
 def _collect_leaves(exprs):
-    """The Variables and the Parameters in exprs, each in creation order."""
-    leaves, seen, stack = [], set(), list(exprs)
+    """The Variables and the Parameters in exprs, each in creation order.
+
+    Also returns the seconds it took to build the expressions in exprs.
+    """
+    leaves, seen, stack, build_time = [], set(), list(exprs), 0.0
     while stack:
         e = stack.pop()
         if id(e) in seen:
             continue
         seen.add(id(e))
+        build_time += e._build_time
         if isinstance(e, (Variable, Parameter)):
             leaves.append(e)
         stack.extend(e.args)
@@ -31,7 +38,7 @@ def _collect_leaves(exprs):
     variables = [e for e in leaves if isinstance(e, Variable)]
     if not variables:
         raise ValueError("Expression must contain at least one Variable")
-    return variables, [e for e in leaves if isinstance(e, Parameter)]
+    return variables, [e for e in leaves if isinstance(e, Parameter)], build_time
 
 
 def _stack(leaves):
@@ -111,6 +118,10 @@ def _read_only(arr):
     return arr
 
 
+# The phases the engine times, named as in _C.problem_stats and ProblemStats.
+_PHASES = ("setup", "objective", "gradient", "constraints", "jacobian", "hessian")
+
+
 def _flat_value(leaf, kind):
     """The column-major value of a Variable or Parameter, or raise if unset."""
     if leaf._flat is None:
@@ -143,14 +154,19 @@ class Problem:
     call: its sparsity pattern is fixed and its values are refreshed in place,
     so no matrix is built or copied per evaluation. A later evaluation
     overwrites the values, so ``.copy()`` a result you want to keep.
+
+    ``prob.stats`` says where the time went, split into the Python interface
+    and the C engine; ``verbose=True`` prints the setup part of it.
     """
 
     def __init__(self, objective, constraints=(), verbose=False):
+        start = perf_counter()
         objective = cast_to_const(objective)
         constraints = [cast_to_const(c) for c in constraints]
         if objective.shape != (1, 1):
             raise ValueError(f"Objective must be scalar, got {objective.shape}")
-        self._variables, self._params = _collect_leaves([objective, *constraints])
+        self._variables, self._params, self._build_time = _collect_leaves(
+            [objective, *constraints])
         var_offsets, self.n_vars = _stack(self._variables)
         param_offsets, self._n_params = _stack(self._params)
         self._offsets = [var_offsets[id(v)] for v in self._variables]
@@ -162,7 +178,9 @@ class Problem:
         con_build = _Builder(self.n_vars, offsets)
         obj_cap = obj_build(objective)
         con_caps = [con_build(c) for c in constraints]
-        self._capsule = _C.make_problem(obj_cap, con_caps, verbose)
+        # The engine can print its own timings when it frees the problem; the
+        # Python layer reports them through stats instead.
+        self._capsule = _C.make_problem(obj_cap, con_caps, False)
         param_caps = [c for _, c in obj_build.params + con_build.params]
         if param_caps:
             _C.problem_register_params(self._capsule, param_caps)
@@ -180,6 +198,39 @@ class Problem:
         self._jac = _csr_view(_C.problem_jacobian_csr(self._capsule))
         self._hess = _csr_view(_C.problem_hessian_csr(self._capsule))
         self._jac_current = False
+        # Wall seconds and number of calls per phase, for stats.
+        self._wall = dict.fromkeys(_PHASES, 0.0)
+        self._calls = dict.fromkeys(_PHASES, 0)
+        self._wall["setup"] = perf_counter() - start
+        if verbose:
+            print("\n".join(self.stats._table(("build", "setup"))))
+
+    def _charge(self, phase, start):
+        """Charge the time since start to phase, as one call."""
+        self._wall[phase] += perf_counter() - start
+        self._calls[phase] += 1
+
+    @property
+    def stats(self):
+        """Timings so far as a ``ProblemStats``; ``print(prob.stats)`` for a table."""
+        return self._stats(compiled=False)
+
+    def _stats(self, compiled):
+        engine = _C.problem_stats(self._capsule)
+        # The engine's time is part of the wall time; the rest is Python.
+        rows = {phase: Timing(self._calls[phase],
+                              max(self._wall[phase] - engine[phase], 0.0),
+                              engine[phase]) for phase in _PHASES}
+        if compiled:
+            # compile() gives the problem a zero objective, which the engine
+            # still evaluates for the Hessian: report it there.
+            extra = [rows["objective"], rows["gradient"]]
+            h = rows["hessian"]
+            rows["hessian"] = Timing(h.calls, h.python + sum(t.python for t in extra),
+                                     h.engine + sum(t.engine for t in extra))
+            rows["objective"] = rows["gradient"] = Timing()
+        return ProblemStats(build=Timing(python=self._build_time), **rows,
+                            _compiled=compiled)
 
     @property
     def variables(self):
@@ -234,22 +285,28 @@ class Problem:
         """Objective value (float)."""
         self._refresh()
         if self._obj is None:
+            start = perf_counter()
             self._obj = _C.problem_objective_forward(self._capsule, self._u)
+            self._charge("objective", start)
         return self._obj
 
     def constraints(self):
         """Stacked constraint values, shape (total_constraint_size,)."""
         self._refresh()
         if self._con is None:
+            start = perf_counter()
             self._con = _read_only(
                 _C.problem_constraint_forward(self._capsule, self._u))
+            self._charge("constraints", start)
         return self._con
 
     def gradient(self):
         """Objective gradient, shape (n_vars,)."""
         self.objective()
         if self._grad is None:
+            start = perf_counter()
             self._grad = _read_only(_C.problem_gradient(self._capsule))
+            self._charge("gradient", start)
         return self._grad
 
     def jacobian(self):
@@ -260,8 +317,10 @@ class Problem:
         """
         self.constraints()
         if not self._jac_current:
+            start = perf_counter()
             _C.problem_jacobian_eval(self._capsule)
             self._jac_current = True
+            self._charge("jacobian", start)
         return self._jac
 
     def hessian(self, obj_factor, lagrange):
@@ -270,12 +329,17 @@ class Problem:
         The same matrix is returned on every call, with its values refreshed
         in place; copy it to keep the values of this call.
         """
+        start = perf_counter()
         lagrange = _flatten_vector(lagrange, self.total_constraint_size, "lagrange")
         # The engine's Hessian reads values left by the forwards, the gradient
         # and the Jacobian, so all four must be current (no-ops if they are).
+        # They are timed as their own phases, not as part of the Hessian.
+        checked = perf_counter()
         self.gradient()
         self.jacobian()
+        ready = perf_counter()
         _C.problem_hessian_eval(self._capsule, float(obj_factor), lagrange)
+        self._charge("hessian", start + (ready - checked))
         return self._hess
 
 
@@ -304,6 +368,14 @@ class CompiledExpression:
     def get_values(self):
         """The variables' values as a new flat array, stacked as ``variables``."""
         return self._problem.get_values()
+
+    @property
+    def stats(self):
+        """Timings so far as a ``ProblemStats``; ``print(fn.stats)`` for a table.
+
+        ``forward()`` is reported in its ``constraints`` field.
+        """
+        return self._problem._stats(compiled=True)
 
     def forward(self):
         """f(x) as a read-only array of shape f.shape."""

@@ -6,7 +6,7 @@ import scipy.sparse as sps
 from sparsediffpy import _sparsediffengine as _C
 from sparsediffpy._expression import (
     Constant, Node, Parameter, Variable, _check_shape, _check_symmetric,
-    cast_to_const,
+    _pow, _timed, cast_to_const,
 )
 
 
@@ -24,6 +24,7 @@ def _elementwise(make, name, restricted=False):
 
     A restricted atom (domain not all of R) only accepts a plain Variable.
     """
+    @_timed
     def atom(x):
         x = cast_to_const(x)
         if restricted:
@@ -50,11 +51,13 @@ entr = _elementwise(_C.make_entr, "entr", restricted=True)
 xexp = _elementwise(_C.make_xexp, "xexp")
 
 
+@_timed
 def power(x, p):
     """Elementwise x ** p for a constant exponent p."""
-    return cast_to_const(x) ** p
+    return _pow(cast_to_const(x), p)
 
 
+@_timed
 def atan2(y, x):
     """Elementwise atan2(y, x) for distinct Variables of the same shape."""
     _require_variables("atan2", y, x)
@@ -72,6 +75,7 @@ def _reduction_shape(x, axis):
     return shapes[axis]
 
 
+@_timed
 def sum(x, axis=None):
     """Sum of entries: axis=None -> (1, 1), axis=0 -> (1, d2), axis=1 -> (1, d1)."""
     x = cast_to_const(x)
@@ -80,6 +84,7 @@ def sum(x, axis=None):
     return Node(lambda c: _C.make_sum(c, c_axis), [x], shape)
 
 
+@_timed
 def prod(x, axis=None):
     """Product of entries; shapes as for :func:`sum`. ``x`` must be a Variable."""
     if not isinstance(x, Variable):
@@ -91,6 +96,7 @@ def prod(x, axis=None):
     return Node(make, [x], shape)
 
 
+@_timed
 def reshape(x, d1, d2):
     """Column-major reshape."""
     x, shape = cast_to_const(x), _check_shape(d1, d2)
@@ -99,6 +105,7 @@ def reshape(x, d1, d2):
     return Node(lambda c: _C.make_reshape(c, *shape), [x], shape)
 
 
+@_timed
 def trace(x):
     """Sum of the diagonal of a square matrix, as a (1, 1) expression."""
     x = cast_to_const(x)
@@ -107,6 +114,7 @@ def trace(x):
     return Node(_C.make_trace, [x], (1, 1))
 
 
+@_timed
 def diag_vec(x):
     """(n, 1) column vector -> (n, n) diagonal matrix."""
     x = cast_to_const(x)
@@ -115,6 +123,7 @@ def diag_vec(x):
     return Node(_C.make_diag_vec, [x], (x.shape[0], x.shape[0]))
 
 
+@_timed
 def hstack(exprs):
     """Concatenate horizontally; all arguments need the same number of rows."""
     exprs = [cast_to_const(e) for e in exprs]
@@ -125,6 +134,7 @@ def hstack(exprs):
     return Node(lambda *caps: _C.make_hstack(list(caps)), exprs, shape)
 
 
+@_timed
 def vstack(exprs):
     """Concatenate vertically; all arguments need the same number of columns."""
     exprs = [cast_to_const(e) for e in exprs]
@@ -135,6 +145,7 @@ def vstack(exprs):
     return Node(lambda *caps: _C.make_vstack(list(caps)), exprs, shape)
 
 
+@_timed
 def quad_form(x, Q):
     """x' Q x for a column vector x (n, 1) and a constant or Parameter Q (n, n).
 
@@ -166,6 +177,7 @@ def quad_form(x, Q):
         V.indptr.astype(np.int32), n, n), [x], (1, 1))
 
 
+@_timed
 def quad_over_lin(x, z):
     """sum(x**2) / z for distinct Variables x and scalar z."""
     _require_variables("quad_over_lin", x, z)
@@ -174,6 +186,7 @@ def quad_over_lin(x, z):
     return Node(_C.make_quad_over_lin, [x, z], (1, 1))
 
 
+@_timed
 def rel_entr(x, y):
     """Elementwise x * log(x / y) for distinct Variables x, y.
 

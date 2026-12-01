@@ -129,6 +129,44 @@ res = minimize(lambda u: at(u, "objective"), np.zeros(4),
 print(res.x)  # approx. [0. 0.289 0.549 0.784], on the boundary ||x|| = 1
 ```
 
+## Timing
+
+`prob.stats` (and `fn.stats` for a compiled expression) reports where the time
+went so far, split into the Python interface and the C engine:
+
+```python
+print(prob.stats)
+```
+
+```
+                      calls   python (s)   engine (s)
+  build expressions                0.104
+  setup                            0.055        2.401
+  objective              20        0.000        0.015
+  gradient               20        0.000        2.655
+  constraints            20        0.000        0.000
+  jacobian               20        0.000        0.000
+  hessian                20        0.000        1.810
+  total                            0.160        6.881
+                                      2%          98%
+```
+
+`engine` is the time inside the engine's own routines and `python` is everything
+around them, the bindings included. `build expressions` is the time spent in
+SparseDiffPy's operators and functions creating the expressions the problem uses,
+and `setup` is the `sp.Problem(...)` or `sp.compile(...)` call. The other rows are
+the methods, summed over the calls that did real work: a result served from the
+cache is not a call. A method is not charged for what it needs from another one,
+so the `hessian` row does not include the Jacobian it relies on.
+
+The table is in seconds, or in ms or us when the total is small. The same numbers
+are available as fields, always in seconds: `prob.stats.hessian.python`,
+`.engine` and `.calls` for each row (`build`, `setup`, `objective`, `gradient`,
+`constraints`, `jacobian`, `hessian`), and `prob.stats.python` and
+`prob.stats.engine` for the totals. `prob.stats` is a snapshot; read it again for
+newer numbers. `sp.Problem(..., verbose=True)` prints the first two rows once the
+problem is set up.
+
 ## Supported operations
 
 - **Operators:** `+ - * @ **`, `/` by a constant, `.T`, and indexing with ints, slices and integer lists: `x[1:3]` on a

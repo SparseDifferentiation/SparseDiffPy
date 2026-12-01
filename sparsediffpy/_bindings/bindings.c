@@ -63,6 +63,7 @@
 #include "problem/make_problem.h"
 #include "problem/objective_forward.h"
 #include "problem/register_params.h"
+#include "problem/stats.h"
 #include "problem/update_params.h"
 
 static int numpy_initialized = 0;
@@ -193,6 +194,8 @@ static PyMethodDef DNLPMethods[] = {
      "Register parameter nodes with a problem"},
     {"problem_update_params", py_problem_update_params, METH_VARARGS,
      "Update parameter values from theta array"},
+    {"problem_stats", py_problem_stats, METH_O,
+     "The engine's accumulated timers in seconds, as a dict keyed by phase"},
     {NULL, NULL, 0, NULL}};
 
 static struct PyModuleDef sparsediffpy_module = {
