@@ -26,3 +26,4 @@ from sparsediffpy._atoms import (  # noqa: F401
 from sparsediffpy._compile import (  # noqa: F401
     CompiledExpression, PerformanceWarning, Problem, compile,
 )
+from sparsediffpy._stats import ProblemStats, Timing  # noqa: F401

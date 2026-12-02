@@ -5,9 +5,11 @@ C capsules of ``args`` and returns the node's own capsule. Shapes are always
 2-D ``(d1, d2)`` and values are flattened column-major, like the C engine.
 """
 
+import functools
 import itertools
 import numbers
 import threading
+from time import perf_counter
 
 import numpy as np
 import scipy.sparse as sps
@@ -48,12 +50,31 @@ def _check_sparse_size(shape, nnz):
                          f"columns and nonzeros")
 
 
+def _timed(fn):
+    """Charge the wall time of fn to the expression it returns.
+
+    For the functions users call to build expressions. A problem adds up
+    ``_build_time`` over its nodes to report how long they took to build.
+    A timed function must not call another timed one, or that time would be
+    counted twice: inside the package use the untimed ``_neg``, ``_pow``,
+    ``_broadcast`` and ``_index_flat``.
+    """
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        start = perf_counter()
+        out = fn(*args, **kwargs)
+        out._build_time += perf_counter() - start
+        return out
+    return wrapper
+
+
 class Expression:
     """Base class for all expressions. Supports + - * @ ** [] and .T."""
 
     __array_ufunc__ = None  # make NumPy defer to our reflected operators
     shape = None
     args = ()
+    _build_time = 0.0  # seconds spent creating this expression, see _timed
 
     @property
     def size(self):
@@ -61,31 +82,40 @@ class Expression:
         return self.shape[0] * self.shape[1]
 
     @property
+    @_timed
     def T(self):
         """Transpose."""
         return Node(_C.make_transpose, [self], self.shape[::-1])
 
+    @_timed
     def __add__(self, other):
         return _add(self, cast_to_const(other))
 
+    @_timed
     def __radd__(self, other):
         return _add(cast_to_const(other), self)
 
+    @_timed
     def __sub__(self, other):
-        return _add(self, -cast_to_const(other))
+        return _add(self, _neg(cast_to_const(other)))
 
+    @_timed
     def __rsub__(self, other):
-        return _add(cast_to_const(other), -self)
+        return _add(cast_to_const(other), _neg(self))
 
+    @_timed
     def __neg__(self):
-        return Node(_C.make_neg, [self], self.shape)
+        return _neg(self)
 
+    @_timed
     def __mul__(self, other):
         return _mul(self, cast_to_const(other))
 
+    @_timed
     def __rmul__(self, other):
         return _mul(cast_to_const(other), self)
 
+    @_timed
     def __truediv__(self, other):
         """self / c for a constant c (a number or array), as self * (1 / c)."""
         if isinstance(other, Expression) or sps.issparse(other):
@@ -94,19 +124,21 @@ class Expression:
         c = np.asarray(other, dtype=np.float64)
         if np.any(c == 0):
             raise ZeroDivisionError("division of an expression by zero")
-        return self * (1.0 / c)
+        return _mul(self, cast_to_const(1.0 / c))
 
+    @_timed
     def __matmul__(self, other):
         return _matmul(self, cast_to_const(other))
 
+    @_timed
     def __rmatmul__(self, other):
         return _matmul(cast_to_const(other), self)
 
+    @_timed
     def __pow__(self, p):
-        if not isinstance(p, numbers.Real):
-            raise TypeError("Exponent must be a constant number")
-        return Node(lambda c: _C.make_power(c, float(p)), [self], self.shape)
+        return _pow(self, p)
 
+    @_timed
     def __getitem__(self, key):
         return _index(self, key)
 
@@ -292,6 +324,7 @@ def _broadcast_shape(a, b):
     return tuple(out)
 
 
+@_timed
 def broadcast(x, shape):
     """Broadcast a scalar, row or column expression to ``shape``."""
     x, shape = cast_to_const(x), _check_shape(*shape)
@@ -304,10 +337,25 @@ def broadcast(x, shape):
     return Node(lambda c: _C.make_broadcast(c, *shape), [x], shape)
 
 
+_broadcast = broadcast.__wrapped__  # untimed, for use inside timed functions
+
+
+def _neg(x):
+    """-x."""
+    return Node(_C.make_neg, [x], x.shape)
+
+
+def _pow(x, p):
+    """Elementwise x ** p for a constant number p."""
+    if not isinstance(p, numbers.Real):
+        raise TypeError("Exponent must be a constant number")
+    return Node(lambda c: _C.make_power(c, float(p)), [x], x.shape)
+
+
 def _add(a, b):
     """a + b, broadcasting both operands to the common shape first."""
     shape = _broadcast_shape(a.shape, b.shape)
-    return Node(_C.make_add, [broadcast(a, shape), broadcast(b, shape)], shape)
+    return Node(_C.make_add, [_broadcast(a, shape), _broadcast(b, shape)], shape)
 
 
 def _mul(a, b):
@@ -321,7 +369,7 @@ def _mul(a, b):
     if _is_data(a) and a.shape == (1, 1):
         return Node(_C.make_param_scalar_mult, [a, b], b.shape)
     shape = _broadcast_shape(a.shape, b.shape)
-    a, b = broadcast(a, shape), broadcast(b, shape)
+    a, b = _broadcast(a, shape), _broadcast(b, shape)
     make = _C.make_param_vector_mult if _is_data(a) else _C.make_multiply
     return Node(make, [a, b], shape)
 
@@ -358,6 +406,7 @@ def _matmul_with_data(make, A):
     return lambda c: make(None, c, "dense", data, m, n)
 
 
+@_timed
 def index_flat(x, flat_indices, shape):
     """Gather entries of ``x`` by column-major flat indices into ``shape``."""
     x = cast_to_const(x)
@@ -371,6 +420,9 @@ def index_flat(x, flat_indices, shape):
         raise IndexError(f"flat index out of range for size {x.size}")
     idx = idx.astype(np.int32)  # safe now that all are in range; also copies
     return _Index(lambda c: _C.make_index(c, shape[0], shape[1], idx), [x], shape)
+
+
+_index_flat = index_flat.__wrapped__  # untimed, for use inside timed functions
 
 
 def _axis_indices(key, n):
@@ -403,9 +455,9 @@ def _index(x, key):
                 f"Expected 2 indices for shape {x.shape}, got {len(key)}")
         rows, cols = _axis_indices(key[0], d1), _axis_indices(key[1], d2)
         flat = (rows[:, None] + cols[None, :] * d1).ravel(order="F")
-        return index_flat(x, flat, (rows.size, cols.size))
+        return _index_flat(x, flat, (rows.size, cols.size))
     if d1 > 1 and d2 > 1:
         raise IndexError(f"A single index on shape {x.shape} is ambiguous; "
                          "use X[i, j], X[i, :] or X[:, j]")
     flat = _axis_indices(key, x.size)
-    return index_flat(x, flat, (1, flat.size) if d1 == 1 else (flat.size, 1))
+    return _index_flat(x, flat, (1, flat.size) if d1 == 1 else (flat.size, 1))
