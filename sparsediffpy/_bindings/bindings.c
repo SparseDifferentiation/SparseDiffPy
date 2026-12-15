@@ -66,6 +66,8 @@
 #include "problem/stats.h"
 #include "problem/update_params.h"
 
+#include "vectorize.h" /* VECTORIZE_MIN_GROUP */
+
 static int numpy_initialized = 0;
 
 static int ensure_numpy(void)
@@ -206,6 +208,13 @@ PyMODINIT_FUNC PyInit__sparsediffengine(void)
     if (ensure_numpy() < 0) return NULL;
     PyObject *module = PyModule_Create(&sparsediffpy_module);
     if (!module) return NULL;
+    /* smallest group of like terms the vectorization pass merges */
+    if (PyModule_AddIntConstant(module, "VECTORIZE_MIN_GROUP", VECTORIZE_MIN_GROUP) <
+        0)
+    {
+        Py_DECREF(module);
+        return NULL;
+    }
 #ifdef Py_GIL_DISABLED
     /* Requires an engine built without SP_TRACK_MEMORY (the default), which
        leaves no mutable global state, so distinct problems are independent.
