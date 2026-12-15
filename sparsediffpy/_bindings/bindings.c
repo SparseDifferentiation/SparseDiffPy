@@ -61,11 +61,12 @@
 #include "problem/init_jacobian.h"
 #include "problem/jacobian.h"
 #include "problem/make_problem.h"
-#include "problem/node_count.h"
 #include "problem/objective_forward.h"
 #include "problem/register_params.h"
 #include "problem/stats.h"
 #include "problem/update_params.h"
+
+#include "vectorize.h" /* VECTORIZE_MIN_GROUP */
 
 static int numpy_initialized = 0;
 
@@ -150,12 +151,6 @@ static PyMethodDef DNLPMethods[] = {
     {"make_reshape", py_make_reshape, METH_VARARGS, "Create reshape atom"},
     {"make_problem", py_make_problem, METH_VARARGS,
      "Create problem from objective and constraints"},
-    {"count_nodes", py_count_nodes, METH_VARARGS,
-     "Number of distinct nodes under a list of expressions"},
-    {"problem_count_nodes", py_problem_count_nodes, METH_VARARGS,
-     "Number of distinct nodes under a problem's objective and constraints"},
-    {"problem_n_constraints", py_problem_n_constraints, METH_VARARGS,
-     "Number of constraint expressions a problem holds"},
     {"problem_init_derivatives", py_problem_init_derivatives, METH_VARARGS,
      "Initialize derivative structures"},
     {"problem_init_jacobian", py_problem_init_jacobian, METH_VARARGS,

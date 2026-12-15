@@ -5,8 +5,8 @@ loop, the args of an hstack, a list of constraints) into array operations.
 Every test builds its model entry by entry, the way a Python loop does, then
 checks that the vectorized problem agrees with the same problem built with
 ``vectorize=False`` and with finite differences. Where the pass is known to
-apply, the test also checks that it did (``Problem.vectorized``, the size of
-the engine's graph and the number of constraints the engine holds).
+apply, the test also checks that it did (``Problem.vectorized`` and the number
+of expressions the engine says it merged).
 """
 
 import sys
@@ -30,10 +30,6 @@ def chain(terms, start=None):
     for t in terms:
         acc = acc + t
     return acc
-
-
-def n_engine_constraints(prob):
-    return _C.problem_n_constraints(prob._capsule)
 
 
 def _evaluate(prob, obj_factor, lam):
@@ -66,31 +62,26 @@ def _check_finite_differences(prob, u, obj_factor, lam, h=1e-6):
     np.testing.assert_allclose(H, H_fd, err_msg="Hessian", **tol)
 
 
-def check(objective, constraints=(), vectorized=None, n_constraints=None,
+def check(objective, constraints=(), vectorized=None, n_merged=None,
           lo=0.5, hi=1.5):
     """Build the problem with and without the pass and compare the two.
 
     They must agree to rounding at two points drawn from [lo, hi], with
     multipliers that differ per constraint row, and the vectorized one must
-    match finite differences. ``vectorized`` and ``n_constraints`` are what the
+    match finite differences. ``vectorized`` and ``n_merged`` are what the
     pass is expected to do (None: not checked). Returns (on, off).
     """
     constraints = list(constraints)
     on = sp.Problem(objective, constraints)  # the pass is on by default
     off = sp.Problem(objective, constraints, vectorize=False)
-    assert off.vectorized is False and off._n_nodes == (None, None)
-    assert n_engine_constraints(off) == len(constraints)
+    assert off.vectorized is False and off._n_merged == 0
     assert on.n_vars == off.n_vars
     assert on.total_constraint_size == off.total_constraint_size
     if vectorized is not None:
         assert on.vectorized is vectorized
-        if vectorized:
-            assert on._n_nodes[1] != on._n_nodes[0]
-        else:
-            assert on._n_nodes[1] == on._n_nodes[0]
-            assert n_engine_constraints(on) == len(constraints)
-    if n_constraints is not None:
-        assert n_engine_constraints(on) == n_constraints
+        assert (on._n_merged > 0) is vectorized
+    if n_merged is not None:
+        assert on._n_merged == n_merged
 
     rng = np.random.default_rng(0)
     m = on.total_constraint_size
@@ -114,7 +105,7 @@ def check(objective, constraints=(), vectorized=None, n_constraints=None,
 def test_sum_of_cos():
     x = sp.Variable(N, 1)
     on, _ = check(chain(sp.cos(x[i]) for i in range(N)), vectorized=True)
-    assert on._n_nodes[1] < on._n_nodes[0]  # 3 nodes per entry became a handful
+    assert on._n_merged == N  # the N terms of the sum
     u = np.linspace(-1.0, 1.0, N)
     on.set_values(u)
     assert on.objective() == pytest.approx(np.cos(u).sum(), rel=1e-12)
@@ -300,7 +291,7 @@ def test_restricted_domain_atoms_in_a_loop(make):
     """These atoms take a plain Variable, so each term gets a (1, 1) Variable."""
     xs = [sp.Variable(1, 1) for _ in range(N)]
     check(chain(make(v) for v in xs), [make(v) * xs[0] for v in xs],
-          vectorized=True, n_constraints=1, lo=0.2, hi=0.8)
+          vectorized=True, n_merged=2 * N, lo=0.2, hi=0.8)
 
 
 def test_bivariate_atoms_in_a_loop():
@@ -329,7 +320,7 @@ def test_minimum_group_of_constraints(k):
     x = sp.Variable(k, 1)
     cons = [sp.exp(x[i]) for i in range(k)]
     on, _ = check(sp.sum(x ** 2), cons, vectorized=k >= K,
-                  n_constraints=1 if k >= K else k)
+                  n_merged=k if k >= K else 0)
     u = np.linspace(0.0, 1.0, k)
     on.set_values(u)
     np.testing.assert_allclose(on.constraints(), np.exp(u), rtol=1e-12)
@@ -601,7 +592,7 @@ def test_loop_of_scalar_constraints():
     x = sp.Variable(n, 1)
     obj = sp.sum(sp.exp(x))
     cons = [sp.cos(x[i]) - x[i + 1] for i in range(n - 1)]
-    on, off = check(obj, cons, vectorized=True, n_constraints=1)
+    on, off = check(obj, cons, vectorized=True, n_merged=n - 1)
     hand = sp.Problem(obj, [sp.cos(x[0:n - 1]) - x[1:n]], vectorize=False)
 
     u = np.linspace(-1.0, 1.0, n)
@@ -621,7 +612,7 @@ def test_mixed_list_of_constraints_keeps_its_order():
     cons = [sp.sin(x)]                                            # a vector
     cons += [sp.cos(x[i]) - x[i + 1] for i in range(N - 1)]       # the loop's rows
     cons += [sp.exp(x[0])]                                        # a different row
-    on, _ = check(sp.sum(x ** 2), cons, vectorized=True, n_constraints=3)
+    on, _ = check(sp.sum(x ** 2), cons, vectorized=True, n_merged=N - 1)
     u = np.linspace(-1.0, 1.0, N)
     on.set_values(u)
     np.testing.assert_allclose(
@@ -637,7 +628,7 @@ def test_interleaved_constraints_keep_their_order():
         cons.append(sp.cos(x[i]))
         cons.append(sp.sin(x[i]) * x[0])
     # both kinds merge, and the rows are put back in the order of the list
-    on, _ = check(sp.sum(x ** 2), cons, vectorized=True, n_constraints=1)
+    on, _ = check(sp.sum(x ** 2), cons, vectorized=True, n_merged=2 * N)
     u = np.linspace(0.2, 1.0, N)
     on.set_values(u)
     np.testing.assert_allclose(on.constraints(),
@@ -650,8 +641,9 @@ def test_two_loops_of_constraints():
     x, y = sp.Variable(N, 1), sp.Variable(N, 1)
     cons = [x[i] * y[i] - 1.0 for i in range(N)]
     cons += [sp.exp(x[i]) + y[N - 1 - i] for i in range(N)]
+    # the objective is one sum of 2N terms: each step of the loop adds two
     on, _ = check(chain(x[i] ** 2 + y[i] ** 2 for i in range(N)), cons,
-                  vectorized=True, n_constraints=2)
+                  vectorized=True, n_merged=4 * N)
     u = np.linspace(0.2, 1.0, 2 * N)
     on.set_values(u)
     a, b = u[:N], u[N:]
@@ -662,7 +654,7 @@ def test_two_loops_of_constraints():
 def test_loop_of_vector_constraints():
     X = sp.Variable(3, N)
     cons = [sp.exp(X[:, j]) - X[:, (j + 1) % N] for j in range(N)]
-    on, _ = check(sp.sum(X ** 2), cons, vectorized=True, n_constraints=1)
+    on, _ = check(sp.sum(X ** 2), cons, vectorized=True, n_merged=N)
     U = np.linspace(-1.0, 1.0, 3 * N).reshape(3, N, order="F")
     X.value = U
     np.testing.assert_allclose(
@@ -685,7 +677,8 @@ def test_objective_and_constraints_vectorized_together(rng):
     b = rng.standard_normal(N)
     obj = chain((x[i] - b[i]) ** 2 + sp.exp(y[i]) for i in range(N))
     cons = [sp.sin(x[i]) * y[i] for i in range(N)] + [sp.sum(x * y)]
-    on, _ = check(obj, cons, vectorized=True, n_constraints=2)
+    # 2N terms in the objective (two per step) and the N loop constraints
+    on, _ = check(obj, cons, vectorized=True, n_merged=3 * N)
     lam = rng.standard_normal(N + 1)
     u = rng.standard_normal(2 * N)
     on.set_values(u)
@@ -702,7 +695,7 @@ def test_objective_and_constraints_vectorized_together(rng):
 def test_loop_objective_without_constraints():
     x = sp.Variable(N, 1)
     on, _ = check(chain(sp.cos(x[i]) for i in range(N)), vectorized=True,
-                  n_constraints=0)
+                  n_merged=N)
     assert on.constraints().shape == (0,)
     assert on.jacobian().shape == (0, N)
 
@@ -711,7 +704,7 @@ def test_constant_objective_with_loop_constraints():
     """What sp.compile does: a zero objective and the expression as a constraint."""
     x = sp.Variable(N, 1)
     cons = [sp.cos(x[i]) for i in range(N)]
-    on, _ = check(0.0, cons, vectorized=True, n_constraints=1)
+    on, _ = check(0.0, cons, vectorized=True, n_merged=N)
     assert on.objective() == 0.0
     np.testing.assert_array_equal(on.gradient(), np.zeros(N))
 
@@ -865,7 +858,7 @@ def test_vectorize_keyword():
     assert sp.Problem(e, cons, vectorize=True).vectorized is True
     assert sp.Problem(e, cons, False).vectorized is False  # positional
     off = sp.Problem(e, cons, vectorize=False)
-    assert off.vectorized is False and n_engine_constraints(off) == N
+    assert off.vectorized is False and off._n_merged == 0
     assert sp.Problem(e, cons, vectorize=1).vectorized is True  # truthy values
     assert sp.Problem(e, cons, vectorize=0).vectorized is False
 
@@ -876,18 +869,17 @@ def test_vectorize_keyword():
     assert sp.CompiledExpression(e, vectorize=False).vectorized is False
 
 
-def test_node_counts():
+def test_merge_counts():
+    """_n_merged counts terms of sums, args of hstacks and constraints."""
     x = sp.Variable(N, 1)
-    e = chain(sp.cos(x[i]) for i in range(N))
-    on = sp.Problem(e)
-    before, after = on._n_nodes
-    # x, then an index and a cos per term, and the adds between the terms
-    assert before == 1 + 2 * N + (N - 1)
-    assert after < K < before  # a handful of nodes, whatever N is
-    assert sp.Problem(sp.sum(sp.cos(x)))._n_nodes == (3, 3)
-    assert _C.count_nodes([]) == 0
-    with pytest.raises(TypeError):
-        _C.count_nodes(None)
+    terms = [sp.cos(x[i]) for i in range(N)]
+    assert sp.Problem(chain(terms))._n_merged == N
+    assert sp.Problem(sp.sum(sp.hstack(terms)))._n_merged == N
+    assert sp.Problem(sp.sum(x), terms)._n_merged == N
+    assert sp.Problem(chain(terms), terms)._n_merged == 2 * N
+    assert sp.Problem(chain(terms[:K - 1]))._n_merged == 0  # too few to merge
+    assert sp.Problem(sp.sum(sp.cos(x)))._n_merged == 0     # nothing to merge
+    assert sp.Problem(chain(terms), terms, vectorize=False)._n_merged == 0
 
 
 def test_expression_can_be_compiled_again():
@@ -929,7 +921,7 @@ def test_loop_over_one_of_several_variables():
     a, x, B = sp.Variable(5, 1), sp.Variable(N, 1), sp.Variable(2, 3)
     on, _ = check(chain(sp.cos(x[i]) for i in range(N)) + sp.sum(a ** 2),
                   [sp.exp(x[i]) for i in range(N)] + [sp.sum(B)],
-                  vectorized=True, n_constraints=2)
+                  vectorized=True, n_merged=2 * N)
     assert on.variables == [a, x, B]
     J = on.jacobian()
     assert J.shape == (N + 1, N + 11)
@@ -954,8 +946,7 @@ def test_long_loop():
     x = sp.Variable(n, 1)
     e = chain(sp.cos(x[i]) for i in range(n))
     prob = sp.Problem(e, [x[i] * x[i - 1] for i in range(n)])
-    assert prob.vectorized and n_engine_constraints(prob) == 1
-    assert prob._n_nodes[0] > 5 * n and prob._n_nodes[1] < 20
+    assert prob.vectorized and prob._n_merged == 2 * n
     u = np.linspace(-1.0, 1.0, n)
     prob.set_values(u)
     assert prob.objective() == pytest.approx(np.cos(u).sum(), rel=1e-12)

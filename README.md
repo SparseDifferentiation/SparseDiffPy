@@ -172,7 +172,7 @@ fn = sp.compile(e, vectorize=False)
   array operations is not touched.
 - `vectorized` (on a `Problem` and on a compiled expression) says whether
   anything was merged. When the pass ran, the `PerformanceWarning` says so
-  too, with the size of the graph before and after. It is still raised,
+  too, with the number of expressions that were merged. It is still raised,
   because building the expression entry by entry in Python remains slow.
 - Not everything is merged. A recurrence where each step uses the previous one
   has nothing to merge, and the entries of a `vstack` are not merged (those of

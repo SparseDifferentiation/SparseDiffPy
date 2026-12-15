@@ -61,12 +61,12 @@ def _collect_leaves(exprs):
     return variables, parameters, n_entry_picks, build_time
 
 
-def _warn_if_entrywise(n_entry_picks, vectorize, n_nodes):
+def _warn_if_entrywise(n_entry_picks, vectorize, n_merged):
     """Warn, at the user's call site, if the problem looks written entry by entry.
 
-    vectorize says whether the engine's vectorization pass ran, and n_nodes is
-    the size of the engine's expression graph (before, after) the pass. If the
-    pass ran, the message says what it did.
+    vectorize says whether the engine's vectorization pass ran, and n_merged is
+    the number of expressions it merged. If the pass ran, the message says
+    what it did.
     """
     if n_entry_picks <= _ENTRYWISE_WARN_THRESHOLD:
         return
@@ -74,14 +74,14 @@ def _warn_if_entrywise(n_entry_picks, vectorize, n_nodes):
               "x[i] ** 2 in a loop.")
     if not vectorize:
         outcome = advice
-    elif n_nodes[0] != n_nodes[1]:
-        outcome = ("Vectorization was applied: the engine rewrote the expression "
-                   f"graph from {n_nodes[0]} to {n_nodes[1]} nodes, so "
-                   "derivative evaluation is vectorized, but building the "
-                   f"problem entry by entry is still slow. {advice}")
+    elif n_merged > 0:
+        outcome = (f"Vectorization was applied: the engine merged {n_merged} "
+                   "expressions into array operations, so derivative "
+                   "evaluation is vectorized, but building the problem entry "
+                   f"by entry is still slow. {advice}")
     else:
-        outcome = ("Vectorization was not applied: the engine found no entries "
-                   f"to merge. {advice}")
+        outcome = ("Vectorization was not applied: the engine found no "
+                   f"expressions to merge. {advice}")
     # Attribute the warning to the first frame outside this package, whether
     # the user called Problem, compile or CompiledExpression.
     stacklevel, frame = 1, sys._getframe()
@@ -249,15 +249,12 @@ class Problem:
         # each capsule goes into this one problem only (the builders are
         # dropped on return).
         vectorize = bool(vectorize)
-        n_before = _C.count_nodes([obj_cap, *con_caps]) if vectorize else None
         self._capsule = _C.make_problem(obj_cap, con_caps, False, vectorize)
-        n_after = _C.problem_count_nodes(self._capsule) if vectorize else None
-        # Size of the engine's expression graph (before, after) the pass.
-        self._n_nodes = (n_before, n_after)
-        self.vectorized = vectorize and (
-            n_before != n_after
-            or _C.problem_n_constraints(self._capsule) != len(con_caps))
-        _warn_if_entrywise(n_entry_picks, vectorize, self._n_nodes)
+        # The number of expressions the pass merged: terms of sums, args of
+        # hstacks and constraints. 0 if it found none, or did not run.
+        self._n_merged = _C.problem_stats(self._capsule)["n_merged"]
+        self.vectorized = self._n_merged > 0
+        _warn_if_entrywise(n_entry_picks, vectorize, self._n_merged)
         param_caps = [c for _, c in obj_build.params + con_build.params]
         if param_caps:
             _C.problem_register_params(self._capsule, param_caps)

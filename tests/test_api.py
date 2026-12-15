@@ -606,10 +606,9 @@ def test_entrywise_warning_says_what_vectorization_did(monkeypatch):
 
     with pytest.warns(sp.PerformanceWarning) as rec:
         prob = sp.Problem(e)
-    before, after = prob._n_nodes
-    assert prob.vectorized and after < before
-    assert (f"Vectorization was applied: the engine rewrote the expression graph "
-            f"from {before} to {after} nodes") in str(rec[0].message)
+    assert prob.vectorized and prob._n_merged == 40
+    assert ("Vectorization was applied: the engine merged 40 expressions into "
+            "array operations") in str(rec[0].message)
     assert "still slow" in str(rec[0].message)
 
     with pytest.warns(sp.PerformanceWarning, match="Vectorization was not applied"):
