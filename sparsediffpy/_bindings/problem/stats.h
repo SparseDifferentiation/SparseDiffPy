@@ -12,8 +12,10 @@ static PyObject *py_problem_stats(PyObject *self, PyObject *capsule)
     problem *prob = (problem *) PyCapsule_GetPointer(capsule, PROBLEM_CAPSULE_NAME);
     if (!prob) return NULL;
     const Diff_engine_stats *s = &prob->stats;
+    /* setup: the vectorization pass in new_problem and the sparsity analysis */
     return Py_BuildValue("{s:d,s:d,s:d,s:d,s:d,s:d}", "setup",
-                         s->time_init_derivatives, "objective", s->time_forward_obj,
+                         s->time_vectorize + s->time_init_derivatives, "objective",
+                         s->time_forward_obj,
                          "gradient", s->time_eval_gradient, "constraints",
                          s->time_forward_constraints, "jacobian",
                          s->time_eval_jacobian, "hessian", s->time_eval_hessian);

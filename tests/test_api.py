@@ -596,6 +596,36 @@ def test_entrywise_warning():
     assert len(rec) == 1
 
 
+def test_entrywise_warning_says_what_vectorization_did(monkeypatch):
+    monkeypatch.setattr(_compile, "_ENTRYWISE_WARN_THRESHOLD", 30)
+    x = sp.Variable(40, 1)
+    e = _entrywise_sum(x, 40)
+    recurrence = x[0]  # each step needs the one before: nothing to merge
+    for i in range(1, 40):
+        recurrence = sp.sin(recurrence) + x[i]
+
+    with pytest.warns(sp.PerformanceWarning) as rec:
+        prob = sp.Problem(e)
+    before, after = prob._n_nodes
+    assert prob.vectorized and after < before
+    assert (f"Vectorization was applied: the engine rewrote the expression graph "
+            f"from {before} to {after} nodes") in str(rec[0].message)
+    assert "still slow" in str(rec[0].message)
+
+    with pytest.warns(sp.PerformanceWarning, match="Vectorization was not applied"):
+        prob = sp.Problem(recurrence)
+    assert not prob.vectorized
+
+    # without the pass the message says nothing about vectorization
+    for build in (lambda: sp.Problem(e, vectorize=False),
+                  lambda: sp.compile(e, vectorize=False),
+                  lambda: sp.CompiledExpression(recurrence, vectorize=False)):
+        with pytest.warns(sp.PerformanceWarning, match="Prefer array") as rec:
+            build()
+        assert len(rec) == 1
+        assert "ectoriz" not in str(rec[0].message)
+
+
 def test_entrywise_warning_not_raised():
     x, y = sp.Variable(2000, 1), sp.Variable(1, 1)
     g = y

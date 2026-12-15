@@ -61,10 +61,27 @@ def _collect_leaves(exprs):
     return variables, parameters, n_entry_picks, build_time
 
 
-def _warn_if_entrywise(n_entry_picks):
-    """Warn, at the user's call site, if the problem looks written entry by entry."""
+def _warn_if_entrywise(n_entry_picks, vectorize, n_nodes):
+    """Warn, at the user's call site, if the problem looks written entry by entry.
+
+    vectorize says whether the engine's vectorization pass ran, and n_nodes is
+    the size of the engine's expression graph (before, after) the pass. If the
+    pass ran, the message says what it did.
+    """
     if n_entry_picks <= _ENTRYWISE_WARN_THRESHOLD:
         return
+    advice = ("Prefer array operations, e.g. sp.sum(x ** 2) instead of adding "
+              "x[i] ** 2 in a loop.")
+    if not vectorize:
+        outcome = advice
+    elif n_nodes[0] != n_nodes[1]:
+        outcome = ("Vectorization was applied: the engine rewrote the expression "
+                   f"graph from {n_nodes[0]} to {n_nodes[1]} nodes, so "
+                   "derivative evaluation is vectorized, but building the "
+                   f"problem entry by entry is still slow. {advice}")
+    else:
+        outcome = ("Vectorization was not applied: the engine found no entries "
+                   f"to merge. {advice}")
     # Attribute the warning to the first frame outside this package, whether
     # the user called Problem, compile or CompiledExpression.
     stacklevel, frame = 1, sys._getframe()
@@ -75,9 +92,8 @@ def _warn_if_entrywise(n_entry_picks):
         f"This problem indexes {n_entry_picks} individual entries out of arrays "
         "(x[i] or X[i, j]), which suggests it was written entry by entry in a "
         "Python loop. Each entry becomes separate nodes in the expression "
-        "graph, which slows down compilation and derivative evaluation. Prefer "
-        "array operations, e.g. sp.sum(x ** 2) instead of adding x[i] ** 2 in "
-        "a loop. To silence this warning: warnings.filterwarnings(\"ignore\", "
+        "graph, which slows down compilation and derivative evaluation. "
+        f"{outcome} To silence this warning: warnings.filterwarnings(\"ignore\", "
         "category=sp.PerformanceWarning).",
         PerformanceWarning, stacklevel=stacklevel)
 
@@ -198,9 +214,17 @@ class Problem:
 
     ``prob.stats`` says where the time went, split into the Python interface
     and the C engine.
+
+    With ``vectorize`` (the default) the engine first merges expressions that
+    look alike, such as the terms of ``cos(x[0]) + ... + cos(x[n-1])`` or a
+    list of scalar constraints written in a loop, into array operations. This
+    changes neither the order of the constraints nor the shape of any result,
+    but it changes the order of summation, so values agree with
+    ``vectorize=False`` to rounding only. ``prob.vectorized`` says whether the
+    engine merged anything.
     """
 
-    def __init__(self, objective, constraints=()):
+    def __init__(self, objective, constraints=(), vectorize=True):
         start = perf_counter()
         objective = cast_to_const(objective)
         constraints = [cast_to_const(c) for c in constraints]
@@ -208,7 +232,6 @@ class Problem:
             raise ValueError(f"Objective must be scalar, got {objective.shape}")
         self._variables, self._params, n_entry_picks, self._build_time = \
             _collect_leaves([objective, *constraints])
-        _warn_if_entrywise(n_entry_picks)  # before the (possibly slow) build
         var_offsets, self.n_vars = _stack(self._variables)
         param_offsets, self._n_params = _stack(self._params)
         self._offsets = [var_offsets[id(v)] for v in self._variables]
@@ -222,7 +245,19 @@ class Problem:
         con_caps = [con_build(c) for c in constraints]
         # The engine can print its own timings when it frees the problem; the
         # Python layer reports them through stats instead.
-        self._capsule = _C.make_problem(obj_cap, con_caps, False)
+        # With vectorize the engine rewires the nodes under the capsules, so
+        # each capsule goes into this one problem only (the builders are
+        # dropped on return).
+        vectorize = bool(vectorize)
+        n_before = _C.count_nodes([obj_cap, *con_caps]) if vectorize else None
+        self._capsule = _C.make_problem(obj_cap, con_caps, False, vectorize)
+        n_after = _C.problem_count_nodes(self._capsule) if vectorize else None
+        # Size of the engine's expression graph (before, after) the pass.
+        self._n_nodes = (n_before, n_after)
+        self.vectorized = vectorize and (
+            n_before != n_after
+            or _C.problem_n_constraints(self._capsule) != len(con_caps))
+        _warn_if_entrywise(n_entry_picks, vectorize, self._n_nodes)
         param_caps = [c for _, c in obj_build.params + con_build.params]
         if param_caps:
             _C.problem_register_params(self._capsule, param_caps)
@@ -391,10 +426,15 @@ class CompiledExpression:
     Jacobian and the Hessian and of the flat vector of ``set_values``.
     """
 
-    def __init__(self, expr):
+    def __init__(self, expr, vectorize=True):
         self.shape = expr.shape
-        self._problem = Problem(Constant(0.0), [expr])
+        self._problem = Problem(Constant(0.0), [expr], vectorize=vectorize)
         self.n_vars = self._problem.n_vars
+
+    @property
+    def vectorized(self):
+        """Whether the engine's vectorization pass merged anything in f."""
+        return self._problem.vectorized
 
     @property
     def variables(self):
@@ -437,6 +477,11 @@ class CompiledExpression:
         return self._problem.hessian(0.0, _flatten_shaped(weights, self.shape))
 
 
-def compile(expr):
-    """Analyze the sparsity of ``expr`` once and return a CompiledExpression."""
-    return CompiledExpression(cast_to_const(expr))
+def compile(expr, vectorize=True):
+    """Analyze the sparsity of ``expr`` once and return a CompiledExpression.
+
+    With ``vectorize`` (the default) the engine first merges expressions that
+    look alike, e.g. the terms of a sum built in a loop, into array operations;
+    see ``Problem``.
+    """
+    return CompiledExpression(cast_to_const(expr), vectorize)

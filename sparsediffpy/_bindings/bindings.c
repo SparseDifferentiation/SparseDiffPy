@@ -61,6 +61,7 @@
 #include "problem/init_jacobian.h"
 #include "problem/jacobian.h"
 #include "problem/make_problem.h"
+#include "problem/node_count.h"
 #include "problem/objective_forward.h"
 #include "problem/register_params.h"
 #include "problem/stats.h"
@@ -149,6 +150,12 @@ static PyMethodDef DNLPMethods[] = {
     {"make_reshape", py_make_reshape, METH_VARARGS, "Create reshape atom"},
     {"make_problem", py_make_problem, METH_VARARGS,
      "Create problem from objective and constraints"},
+    {"count_nodes", py_count_nodes, METH_VARARGS,
+     "Number of distinct nodes under a list of expressions"},
+    {"problem_count_nodes", py_problem_count_nodes, METH_VARARGS,
+     "Number of distinct nodes under a problem's objective and constraints"},
+    {"problem_n_constraints", py_problem_n_constraints, METH_VARARGS,
+     "Number of constraint expressions a problem holds"},
     {"problem_init_derivatives", py_problem_init_derivatives, METH_VARARGS,
      "Initialize derivative structures"},
     {"problem_init_jacobian", py_problem_init_jacobian, METH_VARARGS,
@@ -206,6 +213,13 @@ PyMODINIT_FUNC PyInit__sparsediffengine(void)
     if (ensure_numpy() < 0) return NULL;
     PyObject *module = PyModule_Create(&sparsediffpy_module);
     if (!module) return NULL;
+    /* smallest group of like terms the vectorization pass merges */
+    if (PyModule_AddIntConstant(module, "VECTORIZE_MIN_GROUP", VECTORIZE_MIN_GROUP) <
+        0)
+    {
+        Py_DECREF(module);
+        return NULL;
+    }
 #ifdef Py_GIL_DISABLED
     /* Requires an engine built without SP_TRACK_MEMORY (the default), which
        leaves no mutable global state, so distinct problems are independent.

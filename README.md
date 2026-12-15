@@ -148,6 +148,36 @@ e = sp.sum(x ** 2)         # fast: three nodes for any n
 model really has to be written that way, silence it with
 `warnings.filterwarnings("ignore", category=sp.PerformanceWarning)`.
 
+### Vectorization of loops
+
+A model that is written entry by entry anyway is repaired by the engine where
+it can be. Before the sparsity analysis, `sp.compile` and `sp.Problem` merge
+expressions that look alike into array operations: the terms of a sum, the
+arguments of an `hstack`, and the constraints of a problem. The loop above
+becomes `sp.sum(x ** 2)`, and a list of scalar constraints written in a loop
+becomes one vector constraint.
+
+```python
+prob = sp.Problem(e, [sp.cos(x[i]) - x[i + 1] for i in range(n - 1)])
+prob.vectorized            # True: the engine merged something
+
+prob = sp.Problem(e, constraints, vectorize=False)   # keep the graph as written
+fn = sp.compile(e, vectorize=False)
+```
+
+- The pass is on by default. It does not change the shape of any result or the
+  order of the constraints, but it changes the order of summation, so values
+  agree with `vectorize=False` to rounding only.
+- Fewer than 8 like expressions are left as written, so code that already uses
+  array operations is not touched.
+- `vectorized` (on a `Problem` and on a compiled expression) says whether
+  anything was merged. When the pass ran, the `PerformanceWarning` says so
+  too, with the size of the graph before and after. It is still raised,
+  because building the expression entry by entry in Python remains slow.
+- Not everything is merged. A recurrence where each step uses the previous one
+  has nothing to merge, and the entries of a `vstack` are not merged (those of
+  an `hstack` are).
+
 ## Timing
 
 `prob.stats` (and `fn.stats` for a compiled expression) reports where the time

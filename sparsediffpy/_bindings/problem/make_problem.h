@@ -8,7 +8,9 @@ static PyObject *py_make_problem(PyObject *self, PyObject *args)
     PyObject *obj_capsule;
     PyObject *constraints_list;
     int verbose = 1;
-    if (!PyArg_ParseTuple(args, "OO|p", &obj_capsule, &constraints_list, &verbose))
+    int vectorize = 1; /* run the engine's vectorization pass (vectorize.h) */
+    if (!PyArg_ParseTuple(args, "OO|pp", &obj_capsule, &constraints_list, &verbose,
+                          &vectorize))
     {
         return NULL;
     }
@@ -51,7 +53,7 @@ static PyObject *py_make_problem(PyObject *self, PyObject *args)
     }
 
     problem *prob =
-        new_problem(objective, constraints, (int) n_constraints, verbose);
+        new_problem(objective, constraints, (int) n_constraints, verbose, vectorize);
     free(constraints);
 
     if (!prob)
